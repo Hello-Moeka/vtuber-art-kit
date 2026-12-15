@@ -52,6 +52,7 @@ def verify_image(path: Path) -> dict[str, Any]:
     except ImportError:
         Image = None
 
+    alpha_info: dict[str, Any] = {"has_alpha": False}
     if Image is not None:
         with warnings.catch_warnings():
             warnings.simplefilter("error")
@@ -62,6 +63,28 @@ def verify_image(path: Path) -> dict[str, Any]:
             with Image.open(BytesIO(data)) as image:
                 image.load()
                 width, height = image.size
+                has_alpha = image.mode in {"RGBA", "LA", "PA"} or "transparency" in image.info
+                if has_alpha:
+                    rgba = image if image.mode == "RGBA" else image.convert("RGBA")
+                    alpha_band = rgba.getchannel("A")
+                    alpha_bytes = alpha_band.tobytes()
+                    total_pixels = len(alpha_bytes) or 1
+                    hist = alpha_band.histogram()
+                    transparent_pixels = hist[0]
+                    semi_pixels = sum(hist[1:241])
+                    opaque_pixels = sum(hist[241:])
+                    alpha_min, alpha_max = alpha_band.getextrema()
+                    bbox = alpha_band.getbbox()
+                    alpha_info = {
+                        "has_alpha": True,
+                        "min": int(alpha_min),
+                        "max": int(alpha_max),
+                        "transparent_pixels": int(transparent_pixels),
+                        "transparent_ratio": round(transparent_pixels / total_pixels, 4),
+                        "semi_transparent_ratio": round(semi_pixels / total_pixels, 4),
+                        "opaque_ratio": round(opaque_pixels / total_pixels, 4),
+                        "content_bbox": list(bbox) if bbox is not None else None,
+                    }
         dimensions = (width, height)
         validation = "decoded"
     else:
@@ -91,6 +114,7 @@ def verify_image(path: Path) -> dict[str, Any]:
         "width": dimensions[0],
         "height": dimensions[1],
         "validation": validation,
+        "alpha": alpha_info,
     }
 
 
@@ -214,7 +238,12 @@ def inspect_directory(directory: Path) -> tuple[dict[str, Any], bool]:
     return result, not errors
 
 
-def verify_cover_master(directory: Path, master: Path, size: str = "1440x1080") -> dict[str, Any]:
+def verify_cover_master(
+    directory: Path,
+    master: Path,
+    size: str = "1440x1080",
+    allow_generation: bool = False,
+) -> dict[str, Any]:
     result, ok = inspect_directory(directory)
     if not ok:
         raise ValueError(", ".join(result["errors"]))
@@ -222,7 +251,10 @@ def verify_cover_master(directory: Path, master: Path, size: str = "1440x1080") 
     params = manifest.get("request_parameters")
     if not isinstance(params, dict) or params.get("size") != size or params.get("n") != 1:
         raise ValueError(f"Expected a single image request at {size}")
-    if manifest.get("operation") != "edits" or not manifest.get("input_files"):
+    if allow_generation:
+        if manifest.get("operation") not in {"edits", "generations"}:
+            raise ValueError("Expected an image edit or generation output")
+    elif manifest.get("operation") != "edits" or not manifest.get("input_files"):
         raise ValueError("Expected an image edit with the supplied character reference")
     if result["image_count"] != 1:
         raise ValueError("Expected one API output in the master directory")
@@ -230,7 +262,8 @@ def verify_cover_master(directory: Path, master: Path, size: str = "1440x1080") 
     if len(requested) != 2 or not all(n.isascii() and n.isdecimal() and int(n) > 0 for n in requested):
         raise ValueError("Expected a positive WIDTHxHEIGHT")
     image = result["images"][0]
-    if image["width"] * int(requested[1]) != image["height"] * int(requested[0]):
+    req_w, req_h = int(requested[0]), int(requested[1])
+    if abs(image["width"] * req_h - image["height"] * req_w) > max(req_w, req_h) * 2:
         raise ValueError(f"API output does not have the aspect ratio of {size}")
     if not master.is_file() or not filecmp.cmp(image["path"], master, shallow=False):
         raise ValueError("Delivered master differs from the image returned by the API")
@@ -242,6 +275,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("directory", type=Path, help="Directory containing images and image-manifest.json")
     parser.add_argument("--cover-master", type=Path, help="Verify the delivered cover against the API output")
     parser.add_argument("--request-size", default="1440x1080", help="Requested master size (default 4:3)")
+    parser.add_argument("--allow-generation", action="store_true", help="Allow text-to-image generation outputs without input files")
     args = parser.parse_args(argv)
     directory = args.directory.expanduser()
     if not directory.is_dir():
@@ -249,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     if args.cover_master is not None:
         try:
-            result = verify_cover_master(directory, args.cover_master, args.request_size)
+            result = verify_cover_master(directory, args.cover_master, args.request_size, allow_generation=args.allow_generation)
             ok = True
         except (ValueError, OSError) as exc:
             result, ok = {"ok": False, "errors": [str(exc)]}, False

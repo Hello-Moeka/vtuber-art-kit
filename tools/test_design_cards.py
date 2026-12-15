@@ -1,12 +1,19 @@
 """Offline regressions for classification, cross-project recall, and cover delivery."""
 
+import base64
+import http.server
+import io
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
+from urllib.parse import unquote
 
 from PIL import Image
 
@@ -93,6 +100,322 @@ class DesignCardsTest(unittest.TestCase):
             Image.new("RGB", (400, 225)).save(output)
             delivery.write_bytes(output.read_bytes())
             verify(False)
+
+    def test_image_api_prompt_file_and_sibling_env_fallback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            vt_scripts = root / "vtuber-art" / "scripts"
+            vt_scripts.mkdir(parents=True)
+            for name in ("image_api.py", "inspect_output.py", "render_cover.py"):
+                shutil.copy2(SCRIPTS / name, vt_scripts / name)
+            sib = root / "openai-compatible-imagegen"
+            sib.mkdir()
+            (sib / ".env.local").write_text(
+                "IMAGE_API_BASE_URL=https://example.invalid/v1\n"
+                "IMAGE_API_KEY=sk-test-placeholder-0000\n",
+                encoding="utf-8",
+            )
+            env = {k: v for k, v in os.environ.items() if not k.startswith("IMAGE_API_")}
+            check = subprocess.run(
+                [sys.executable, "-B", str(vt_scripts / "image_api.py"), "--check-config"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertTrue(json.loads(check.stdout)["ok"])
+
+            prompt_file = root / "prompt.txt"
+            prompt_file.write_text("测试中文提示词\n第二行“引号”", encoding="utf-8")
+            dry = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(vt_scripts / "image_api.py"),
+                    "--model",
+                    "gpt-image-2.6-sunburst",
+                    "--prompt-file",
+                    str(prompt_file),
+                    "--dry-run",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            preview = json.loads(dry.stdout)
+            self.assertEqual(preview["operation"], "generations")
+            self.assertGreater(preview["prompt_chars"], 5)
+
+    def test_render_cover_dry_run_modes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            vt_scripts = root / "vtuber-art" / "scripts"
+            vt_scripts.mkdir(parents=True)
+            for name in ("image_api.py", "inspect_output.py", "render_cover.py"):
+                shutil.copy2(SCRIPTS / name, vt_scripts / name)
+            (root / "vtuber-art" / ".env.local").write_text(
+                "IMAGE_API_BASE_URL=https://example.invalid/v1\n"
+                "IMAGE_API_KEY=sk-test-placeholder-0000\n",
+                encoding="utf-8",
+            )
+            char_img = root / "char.png"
+            ref_img = root / "ref.png"
+            Image.new("RGBA", (200, 200), (255, 0, 0, 255)).save(char_img)
+            Image.new("RGB", (200, 200), (0, 255, 0)).save(ref_img)
+            prompt_file = root / "p.txt"
+            prompt_file.write_text("主标题：测试封面", encoding="utf-8")
+            env = {k: v for k, v in os.environ.items() if not k.startswith("IMAGE_API_")}
+
+            def run_dry(*args):
+                res = subprocess.run(
+                    [sys.executable, "-B", str(vt_scripts / "render_cover.py"), *args, "--output-dir", str(root / "out"), "--dry-run"],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    check=True,
+                )
+                return json.loads(res.stdout)
+
+            multi = run_dry("--input", str(char_img), "--style-ref", str(ref_img), "--prompt-file", str(prompt_file))
+            self.assertEqual(multi["operation"], "edits")
+            self.assertEqual(len(multi["input_files"]), 2)
+            self.assertEqual(multi["parameters"]["size"], "1440x1080")
+
+            gen_bg = run_dry("--no-character", "--prompt-file", str(prompt_file))
+            self.assertEqual(gen_bg["operation"], "generations")
+            self.assertEqual(gen_bg["input_files"], [])
+
+            trans = run_dry("--transparent", "--prompt-file", str(prompt_file))
+            self.assertEqual(trans["operation"], "generations")
+            self.assertEqual(trans["parameters"]["background"], "transparent")
+            self.assertEqual(trans["parameters"]["output_format"], "png")
+            self.assertEqual(trans["parameters"]["size"], "1536x1024")
+            self.assertEqual(trans["input_files"], [])
+
+            trans_edit = run_dry("--transparent", "--input", str(char_img), "--prompt-file", str(prompt_file))
+            self.assertEqual(trans_edit["operation"], "edits")
+            self.assertEqual(len(trans_edit["input_files"]), 1)
+
+    def test_image_api_retry_on_524_only(self):
+        buf = io.BytesIO()
+        Image.new("RGBA", (2, 2), (255, 0, 0, 0)).save(buf, format="PNG")
+        png_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+        state = {"calls": 0, "mode": "524_then_ok"}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length)
+                state["calls"] += 1
+                if state["mode"] == "524_then_ok" and state["calls"] <= 2:
+                    self.send_response(524)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":{"message":"gateway timeout"}}')
+                    return
+                if state["mode"] == "403_fail":
+                    self.send_response(403)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":{"message":"insufficient quota"}}')
+                    return
+                payload = json.dumps({"data": [{"b64_json": png_b64}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(payload)
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                env = {k: v for k, v in os.environ.items() if not k.startswith("IMAGE_API_")}
+                env["IMAGE_API_BASE_URL"] = f"http://127.0.0.1:{port}/v1"
+                env["IMAGE_API_KEY"] = "sk-test-placeholder-0000"
+
+                out_ok = root / "out_ok"
+                res_ok = subprocess.run(
+                    [
+                        sys.executable,
+                        "-B",
+                        str(SCRIPTS / "image_api.py"),
+                        "--model",
+                        "gpt-image-2.6-sunburst",
+                        "--prompt",
+                        "test retry",
+                        "--retry-524",
+                        "2",
+                        "--retry-524-delay",
+                        "0.05",
+                        "--output-dir",
+                        str(out_ok),
+                    ],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    check=True,
+                )
+                manifest = json.loads(res_ok.stdout)
+                self.assertEqual(state["calls"], 3)
+                self.assertEqual(manifest["retry_524_attempts"], 2)
+                self.assertTrue((out_ok / "image-1.png").is_file())
+
+                state["calls"] = 0
+                state["mode"] = "403_fail"
+                out_fail = root / "out_fail"
+                res_fail = subprocess.run(
+                    [
+                        sys.executable,
+                        "-B",
+                        str(SCRIPTS / "image_api.py"),
+                        "--model",
+                        "gpt-image-2.6-sunburst",
+                        "--prompt",
+                        "test 403",
+                        "--retry-524",
+                        "2",
+                        "--retry-524-delay",
+                        "0.05",
+                        "--output-dir",
+                        str(out_fail),
+                    ],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                )
+                self.assertNotEqual(res_fail.returncode, 0)
+                self.assertEqual(state["calls"], 1)
+                self.assertIn("HTTP 403", res_fail.stderr)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_inspect_output_alpha_and_aspect_tolerance(self):
+        with tempfile.TemporaryDirectory() as temp:
+            api = Path(temp) / "api"
+            api.mkdir()
+            output = api / "image-1.png"
+            delivery = Path(temp) / "cover.png"
+
+            rgba = Image.new("RGBA", (1448, 1086), (0, 0, 0, 0))
+            for y in range(200, 800):
+                for x in range(300, 1100):
+                    rgba.putpixel((x, y), (255, 120, 180, 255))
+            rgba.save(output)
+            delivery.write_bytes(output.read_bytes())
+            manifest = dict(
+                operation="edits",
+                input_files=["ref.png"],
+                request_parameters=dict(n=1, size="1440x1080"),
+                outputs=[dict(path=output.name)],
+            )
+            (api / "image-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+            res = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS / "inspect_output.py"), str(api), "--cover-master", str(delivery)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            data = json.loads(res.stdout)
+            alpha = data["images"][0]["alpha"]
+            self.assertTrue(alpha["has_alpha"])
+            self.assertGreater(alpha["transparent_pixels"], 0)
+            self.assertEqual(alpha["content_bbox"], [300, 200, 1100, 800])
+
+            manifest["operation"] = "generations"
+            manifest["input_files"] = []
+            (api / "image-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            fail = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS / "inspect_output.py"), str(api), "--cover-master", str(delivery)],
+                capture_output=True,
+            )
+            self.assertNotEqual(fail.returncode, 0)
+            ok_gen = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS / "inspect_output.py"), str(api), "--cover-master", str(delivery), "--allow-generation"],
+                capture_output=True,
+            )
+            self.assertEqual(ok_gen.returncode, 0)
+
+    def test_qa_preview_modes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cover = root / "cover.png"
+            logo = root / "logo.png"
+            bg = root / "bg.png"
+            Image.new("RGB", (1448, 1086), (120, 180, 230)).save(cover)
+            Image.new("RGB", (1448, 1086), (40, 50, 70)).save(bg)
+            logo_img = Image.new("RGBA", (600, 400), (0, 0, 0, 0))
+            for y in range(60, 340):
+                for x in range(80, 520):
+                    logo_img.putpixel((x, y), (255, 220, 240, 255))
+            logo_img.save(logo)
+
+            out_cover = root / "qa_cover.png"
+            r1 = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS / "qa_preview.py"), "cover", str(cover), str(out_cover)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            self.assertTrue(json.loads(r1.stdout)["is_4_3"])
+            self.assertTrue(out_cover.is_file())
+
+            out_logo = root / "qa_logo.png"
+            r2 = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS / "qa_preview.py"), "transparent", str(logo), str(out_logo), "--recomposite", str(bg)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            info2 = json.loads(r2.stdout)
+            self.assertTrue(info2["has_alpha"])
+            self.assertEqual(info2["touching_edges"], [])
+            self.assertTrue(out_logo.is_file())
+
+            out_sheet = root / "qa_sheet.png"
+            r3 = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS / "qa_preview.py"), "sheet", str(out_sheet), str(cover), str(bg), "--labels", "方向1", "方向2"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            self.assertEqual(json.loads(r3.stdout)["count"], 2)
+            self.assertTrue(out_sheet.is_file())
+
+    def test_no_broken_markdown_links(self):
+        skill_root = REFERENCES.parent
+        link_re = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+        broken = []
+        for md in skill_root.rglob("*.md"):
+            text = md.read_text(encoding="utf-8")
+            for raw_target in link_re.findall(text):
+                target = raw_target.strip().split()[0]
+                if not target or target.startswith(("http://", "https://", "#", "mailto:")):
+                    continue
+                rel = unquote(target.split("#", 1)[0])
+                if not rel:
+                    continue
+                resolved = (md.parent / rel).resolve()
+                if not resolved.exists():
+                    broken.append(f"{md.relative_to(skill_root)} -> {raw_target}")
+        self.assertEqual(broken, [], f"Broken markdown links found: {broken}")
 
 
 if __name__ == "__main__":

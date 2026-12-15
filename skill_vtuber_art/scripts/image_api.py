@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -31,34 +32,33 @@ MAX_OUTPUT_IMAGES = 10
 MAX_IMAGES = MAX_OUTPUT_IMAGES
 AUTO_MODEL = "auto"
 # Live capability checks recorded in references/provider-capability-matrix.md.
-# These flags describe endpoint/parameter combinations, not model-list metadata.
-# 2.6 models are listed by the upstream /models endpoint; provider live retest on
-# api-top.com is still pending, so their flags temporarily inherit the 2.5 results.
-# See references/provider-capability-matrix.md.
+# Verified on media.a6api.net on 2026-12-16: all five GPT Image 2.x models passed
+# generation, edit, mask, transparent_generation, transparent_edit, batch_generation,
+# batch_edit, and mask_batch.
 VERIFIED_MODEL_CAPABILITIES = {
     "gpt-image-2.6-flare": {
         "generation": True, "edit": True, "mask": True,
-        "transparent_generation": False, "transparent_edit": True,
+        "transparent_generation": True, "transparent_edit": True,
         "batch_generation": True, "batch_edit": True, "mask_batch": True,
     },
     "gpt-image-2.6-sunburst": {
         "generation": True, "edit": True, "mask": True,
-        "transparent_generation": False, "transparent_edit": True,
+        "transparent_generation": True, "transparent_edit": True,
         "batch_generation": True, "batch_edit": True, "mask_batch": True,
     },
     "gpt-image-2.5-flare": {
         "generation": True, "edit": True, "mask": True,
-        "transparent_generation": False, "transparent_edit": True,
+        "transparent_generation": True, "transparent_edit": True,
         "batch_generation": True, "batch_edit": True, "mask_batch": True,
     },
     "gpt-image-2.5-sunburst": {
         "generation": True, "edit": True, "mask": True,
-        "transparent_generation": False, "transparent_edit": True,
+        "transparent_generation": True, "transparent_edit": True,
         "batch_generation": True, "batch_edit": True, "mask_batch": True,
     },
     "gpt-image-2": {
         "generation": True, "edit": True, "mask": True,
-        "transparent_generation": False, "transparent_edit": True,
+        "transparent_generation": True, "transparent_edit": True,
         "batch_generation": True, "batch_edit": True, "mask_batch": True,
     },
 }
@@ -108,20 +108,35 @@ def open_without_redirect(request: urllib.request.Request, timeout: int | None =
 
 def load_local_env() -> None:
     """Load simple KEY=VALUE pairs without overriding the process environment."""
-    path = Path(__file__).resolve().parents[1] / ".env.local"
-    if not path.is_file():
-        return
-    for raw_line in path.read_text(encoding="utf-8-sig").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
+    candidates: list[Path] = []
+    explicit_env = os.environ.get("IMAGE_API_ENV_FILE", "").strip()
+    if explicit_env:
+        candidates.append(Path(explicit_env).expanduser())
+    skill_root = Path(__file__).resolve().parents[1]
+    skills_root = Path(__file__).resolve().parents[2]
+    codex_skills = (
+        Path(os.environ["CODEX_HOME"]).expanduser() if os.environ.get("CODEX_HOME") else Path.home() / ".codex"
+    ) / "skills"
+    candidates.extend([
+        skill_root / ".env.local",
+        skills_root / "openai-compatible-imagegen" / ".env.local",
+        codex_skills / "openai-compatible-imagegen" / ".env.local",
+    ])
+    for path in candidates:
+        if not path.is_file():
             continue
-        key, value = line.split("=", 1)
-        key = key.strip()
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-            value = value[1:-1]
-        if key:
-            os.environ.setdefault(key, value)
+        for raw_line in path.read_text(encoding="utf-8-sig").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            if key:
+                os.environ.setdefault(key, value)
+        break
 
 
 def configured_base_url() -> str:
@@ -217,6 +232,10 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--operation", choices=["generations", "edits"], help=argparse.SUPPRESS)
     parser.add_argument("--prompt", help="Image prompt; required for generation and edit requests.")
     parser.add_argument(
+        "--prompt-file",
+        help="Read image prompt from a UTF-8 text file (avoids shell quoting issues).",
+    )
+    parser.add_argument(
         "--model",
         help="Model ID or auto; defaults to IMAGE_MODEL or automatic selection.",
     )
@@ -250,6 +269,18 @@ def make_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true", help="Print a sanitized request preview without contacting the provider.")
     parser.add_argument("--extra-json", help="Path to a JSON object containing additional provider parameters.")
     parser.add_argument("--timeout", type=int, default=1800, help="Request timeout in seconds; 0 disables it.")
+    parser.add_argument(
+        "--retry-524",
+        type=int,
+        default=2,
+        help="Max automatic retries on HTTP 524 gateway timeout (default 2; 0 disables).",
+    )
+    parser.add_argument(
+        "--retry-524-delay",
+        type=float,
+        default=2.0,
+        help="Seconds to wait before retrying an HTTP 524 gateway timeout (default 2.0).",
+    )
     return parser
 
 
@@ -737,6 +768,8 @@ def request_image(
     output_dir: Path,
     timeout: int | None,
     model_selection: dict[str, Any] | None = None,
+    retry_524: int = 2,
+    retry_524_delay: float = 2.0,
 ) -> dict[str, Any]:
     boundary = "----CodexImage" + secrets.token_hex(16)
     if operation == "generations":
@@ -776,27 +809,41 @@ def request_image(
         body = b"".join(parts)
         content_type = f"multipart/form-data; boundary={boundary}"
 
-    request = urllib.request.Request(endpoint_url(base, f"images/{operation}"), data=body, method="POST")
-    request.add_header("Authorization", f"Bearer {api_key}")
-    request.add_header("Content-Type", content_type)
-    request.add_header("Accept", "application/json")
-    request.add_header("User-Agent", "OpenAI-Compatible-ImageClient/1.0")
-    try:
-        response_context = open_without_redirect(request, timeout=timeout)
-        with response_context as response:
-            result = json.loads(bounded_read(response).decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = safe_error_detail(exc.read(8192), api_key)
-        raise ValueError(f"HTTP {exc.code}: {detail}") from None
-    except urllib.error.URLError as exc:
-        reason = exc.reason
-        if isinstance(reason, OSError) and getattr(reason, "errno", None) in {11001, 11002, -2, -3}:
-            raise ValueError("DNS lookup failed. The current execution sandbox may block external network access.") from None
-        if isinstance(reason, TimeoutError):
-            raise ValueError("Request timed out. Check provider availability and this execution environment's network access.") from None
-        raise ValueError(f"Network request failed: {reason}") from None
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        raise ValueError("Provider returned an invalid JSON response.") from None
+    retries_used = 0
+    max_attempts = max(1, retry_524 + 1)
+    for attempt in range(1, max_attempts + 1):
+        request = urllib.request.Request(endpoint_url(base, f"images/{operation}"), data=body, method="POST")
+        request.add_header("Authorization", f"Bearer {api_key}")
+        request.add_header("Content-Type", content_type)
+        request.add_header("Accept", "application/json")
+        request.add_header("User-Agent", "OpenAI-Compatible-ImageClient/1.0")
+        try:
+            response_context = open_without_redirect(request, timeout=timeout)
+            with response_context as response:
+                result = json.loads(bounded_read(response).decode("utf-8"))
+            break
+        except urllib.error.HTTPError as exc:
+            detail = safe_error_detail(exc.read(8192), api_key)
+            if exc.code == 524 and attempt < max_attempts:
+                retries_used += 1
+                print(
+                    f"HTTP 524 gateway timeout (attempt {attempt}/{max_attempts}); retrying in {retry_524_delay}s...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                if retry_524_delay > 0:
+                    time.sleep(retry_524_delay)
+                continue
+            raise ValueError(f"HTTP {exc.code}: {detail}") from None
+        except urllib.error.URLError as exc:
+            reason = exc.reason
+            if isinstance(reason, OSError) and getattr(reason, "errno", None) in {11001, 11002, -2, -3}:
+                raise ValueError("DNS lookup failed. The current execution sandbox may block external network access.") from None
+            if isinstance(reason, TimeoutError):
+                raise ValueError("Request timed out. Check provider availability and this execution environment's network access.") from None
+            raise ValueError(f"Network request failed: {reason}") from None
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            raise ValueError("Provider returned an invalid JSON response.") from None
 
     items = result.get("data") if isinstance(result, dict) else None
     if not isinstance(items, list) or not items:
@@ -839,6 +886,7 @@ def request_image(
         },
         "extra_parameter_names": sorted(extra_parameter_names(payload)),
         "model_selection": model_selection,
+        "retry_524_attempts": retries_used,
         "input_files": [Path(filename).name for filename in inputs],
         "mask_file": Path(mask).name if mask else None,
         "outputs": outputs,
@@ -878,10 +926,21 @@ def main(argv: list[str] | None = None) -> int:
         if args.check_connection:
             return connection_check(base, validate_api_key())
 
+        if args.prompt and args.prompt_file:
+            parser.error("Use either --prompt or --prompt-file, not both.")
+        if args.prompt_file:
+            prompt_path = Path(args.prompt_file).expanduser()
+            if not prompt_path.is_file():
+                raise ValueError(f"Prompt file does not exist: {prompt_path}")
+            args.prompt = prompt_path.read_text(encoding="utf-8-sig").strip()
         if not args.prompt:
-            parser.error("--prompt is required unless --check-config or --check-connection is used.")
+            parser.error("--prompt or --prompt-file is required unless --check-config or --check-connection is used.")
         if args.timeout < 0:
             raise ValueError("--timeout must be 0 or a positive integer.")
+        if args.retry_524 < 0:
+            raise ValueError("--retry-524 must be 0 or a positive integer.")
+        if args.retry_524_delay < 0:
+            raise ValueError("--retry-524-delay must be 0 or positive.")
         operation = resolve_operation(args)
         prompt = apply_image_roles(args.prompt, args.image_role, len(args.input))
         if args.n < 1 or args.n > MAX_OUTPUT_IMAGES:
@@ -964,6 +1023,7 @@ def main(argv: list[str] | None = None) -> int:
             "image_roles": args.image_role,
             "mask_file": args.mask,
             "timeout_seconds": args.timeout or None,
+            "retry_524": args.retry_524,
         }
         if args.dry_run:
             print(json.dumps(preview, ensure_ascii=False, indent=2))
@@ -982,6 +1042,8 @@ def main(argv: list[str] | None = None) -> int:
             output_dir,
             args.timeout or None,
             model_selection,
+            retry_524=args.retry_524,
+            retry_524_delay=args.retry_524_delay,
         )
         print(json.dumps(manifest, ensure_ascii=False, indent=2))
         return 0

@@ -1,34 +1,50 @@
 ---
 name: vtuber-art
-description: 为 B 站虚拟主播制作直播封面、切片封面、歌切封面、周表或透明名字 Logo。支持按角色立绘和文案先提三个美术方向，再用所选方向一次成图。
+description: 为 B 站虚拟主播制作直播封面、切片封面、歌切封面、周表或透明名字 Logo。支持按角色立绘和文案先提三个美术方向，再用所选方向一次成图；也支持多图参考仿做、双人同框、竖版活动海报、定向二改以及纯背景/透明文字分层交付。
 metadata:
   short-description: VTuber 封面、周表与透明名字标
 ---
 
 # VTuber 美工
 
-## 封面母版与一次生成
+## 封面母版与生成原则
 
-“视频封面”默认按切片封面接单，明确翻唱或歌切则走歌切模式。直播、切片、歌切及周表默认请求 1440×1080 的 4:3 母版。只有用户明确另定母版尺寸时才覆盖。选“1/2/3”只选美术方向，沿用本单的原图、尺寸、文案和删改要求。
-
-有立绘时将**用户原图**交给下方 `render_cover.py`。选定方向后，在同一次编辑请求中完成主体、背景、所有标题和指定元素移除。“去掉右下小人、不要重绘主体”一并写入整图编辑提示，验收时对照原图检查保留项和删去项。禁止自行改走本地贴人物、排字、画背景，或先生成空背景再拼成母版。接口失败时报告实际失败。生成式编辑无法保证逐像素相同；若用户明确要求像素级复用，同时又要求整图生成，先说明限制并确认优先项。
-
-母版交付使用 API 返回文件或其原样副本。需要 16:9 时才由同一母版派生，先交代母版和派生版的实测尺寸。出图前把关键字和五官放在可裁区域。原图尺寸、平台常见尺寸、提案中的“横版”都不会自行更改母版比例。
+- **模式路由**：「视频封面」默认按切片封面接单，明确翻唱或歌切走歌切模式；活动海报支持按需求采用 3:4 竖版；其余封面与周表默认请求 `1440×1080`（4:3 母版）。仅用户明确另定母版尺寸时覆盖。用户回复 `1/2/3` 只选美术方向，沿用本单的原图、尺寸、文案与删改要求。
+- **单次完整成图与按需分层原则**：
+  - 所有生成任务除特殊要求外，统一使用生图模型一次性生成完整光栅 PNG（**不使用 HTML/Playwright，不做矢量/SVG 化**）。
+  - 常规有立绘需求：将用户原图交给 `scripts/render_cover.py` 在**同一次编辑请求**中完成主体、背景、设计与全部逐字文案，禁止擅自降级为“生空背景再本地贴立绘/排字”。
+  - **单图优先、仅在用户明确要求后拆层**：默认先一次性生成完整单图；**仅在单图生成后用户明确要求**（如「把文字和背景拆开」「把人物去掉我自己贴」）时，才生成纯背景无字底图（`--no-character`）或透明文字层（`--transparent`）。
+- **多图参考与双人同框**：有「图1参考图 + 图2立绘」或「双立绘同框」需求时，使用多 `--input` 并明确每张图的角色（参考图只借构图/镜头/氛围，**严禁带入原人物、水印、白边与直播 UI**；立绘承担身份约束）。
+- **比例与派生**：母版交付使用 API 返回文件或其原样副本（实测在 `media.a6api.net` 请求 `1440×1080` 时接口常对齐返回 `1445×1088` 或 `1448×1086`，均在精确 4:3 容差内，正常通过）。需要 16:9 时由同一 4:3 母版用 `crop_cover.py` 派生，出图前把关键字与五官置于中央 75% 高度安全区内。
 
 ## 从需求到成图
 
-1. 确定素材类型，读对应说明：[直播](modes/live-cover.md)、[切片](modes/clip-cover.md)、[歌切](modes/song-cover.md)、[周表](modes/weekly-schedule.md)、[Logo](modes/name-logo.md)。列出此次**允许上图的逐字文案**，保留人名、歌名、标点和已给的排期。角色以用户立绘为准，只对主体等比缩放、移动、裁剪或旋转。
-2. 按[设计卡检索与历史](references/retrieval-fewshot-diversity.md)查询该角色同类成品和本次主题的设计卡。卡片用来观察字形、阅读顺序和留白；拟好自己的方案再写提示词。角色参考图只承担身份约束，样本中的人物、文案和平台元素不随卡带入。
-3. 给三个简短的**文字方向**。每个说明第一眼看哪里、接着读什么，以及人物与文字各占哪里；按需要补充字形、色彩或材质。固定用户要保留的品牌色和系列元素。三个提案在缩略图里应能凭构图或信息层级区分。允许 LLM 提出样本库外的构图和场景。用户选定一个方向后作图；已点名方向、指定系列模板或明确委托代选时直接按该要求推进。
-4. 把角色约束、已选构图和逐字文案写成一条完整提示词，通过[出图检查表](出图前检查表.md)。封面主次清楚，字避开五官和右下时长标。需要双比例时在 4:3 母版中央 75% 高度内保住关键字和五官，单次生成母版后派生 16:9。
-5. 检查实际交付文件与缩略图，核对字、脸和裁切。通过后用检索脚本的 `record` 记录这张成品的实际构图、标题位置、色彩和用过的卡 ID。仅完成文字提案时不写交付历史。
+1. **定模式与逐字文案**：读对应模式说明：[直播](modes/live-cover.md)、[切片](modes/clip-cover.md)、[歌切](modes/song-cover.md)、[周表](modes/weekly-schedule.md)、[Logo](modes/name-logo.md)。单列允许上图的**逐字文案**（未给文案且用户要纯图仿做/梗图时按无字接单，不擅自凑字；周表缺时间省去时间栏）。
+2. **查卡与避重**：运行 `python scripts/design_cards.py pick --character <ID> --mode <mode> ...` 查询同类历史与设计卡。参考卡只借鉴版式、阅读顺序与留白，不移植参考卡的人物、衣物、文案与平台元素。细节指南见[检索与角色历史](references/retrieval-fewshot-diversity.md)。
+3. **提三个差异化方向**：每个方向简明交代第一眼看点、阅读顺序、人物与字区占比、字形与配色。**去 AI 味防线**：除非用户明确要厚涂/霓虹/3D 炫光，否则默认克制材质堆料，Logo 与周表优先提供纯 2D 扁平矢量、手绘马克笔、像素或哑光手账等真人平面设计感方案。用户已点名模板、参考图仿做指定一版或授权多方向全出时直接推进。
+4. **过检查表并统一出图**：提示词先写入 UTF-8 文件再用 `--prompt-file` 提交（避免 Windows PowerShell 5.1 多行中文/引号断参），通过[出图前检查表](出图前检查表.md)后调用 `scripts/render_cover.py`。
+5. **快速直出展示与满意度收集**：API 返回成片并完成基础文件/清单落盘后，**立即直接向用户展示成品图与绝对路径，由用户进行人工检查**。**不要调用 `read_file` 做视觉自检、不要自动生成 `qa_preview.py` 质检拼图、也不要擅自返工重画**，以确保最快出片；`qa_preview.py` 与 `crop_cover.py` 仅在用户明确要求预览或派生 16:9 时按需执行。完成交付后用 `design_cards.py record` 记入历史。**每次输出成片末尾必须附带简短的满意度提问与意见收集**（询问整体是否满意、构图/人物还原/字形配色是否贴合预期，以及需要如何二改或有哪些优化建议），用于后续迭代。
 
-## 生图调用
+## 统一生图与验收命令
 
-以下路径相对于本 Skill 目录。使用已配置的 Images API，脚本从进程环境或所在 Skill 的本地配置加载连接信息。`python scripts/image_api.py --check-config` 可离线核对配置。若本包缺少独立配置，使用已配置的 openai-compatible-imagegen 的 scripts/image_api.py 运行同一组参数。PowerShell 中可将 $api 设为该脚本的绝对路径，用 python $api --check-config 核对，再用 python $api 替代下列命令的脚本入口。每次一个空输出目录、一张图。失败时保留错误供诊断。
+以下路径相对于本 Skill 目录；`image_api.py` 会自动读取本包、同级 `openai-compatible-imagegen` 或共享 `.env.local` 配置（可通过 `python scripts/image_api.py --check-config` 离线核对）。每次调用必须使用**空输出目录**。遇到 120 秒网关超时（`HTTP 524`）时脚本默认自动重试（`--retry-524 2`）；遇到其余错误（`400`/`401`/`403`/`500`/`503` 等）或耗尽重试次数时如实报告错误，**不私自换模型**。
 
-- 有立绘的封面、周表统一执行 `python scripts/render_cover.py --input 立绘.png --prompt $p --output-dir $out`。入口自动选择已配置脚本，固定一次带立绘的 edit、Sunburst 2.6、max、一张。仅用户明确指定其他母版尺寸时加 `--size 宽x高`。
-- 透明 Logo 使用 `python scripts/image_api.py --model gpt-image-2.6-sunburst --quality max --background transparent --format png --prompt $p --output-dir $out`。按实际文件核查透明像素和透明边缘。
-- 封面交付前执行 `python scripts/inspect_output.py $out --cover-master 交付母版.png`，校验编辑清单、实际比例和母版文件一致性；显式改尺寸时加同值 `--request-size`。Logo 用原有 `python scripts/inspect_output.py $out`。需派生裁切版本时用 `python scripts/crop_cover.py 母版.png 交付目录/横版.png`。默认居中，可用 `--top 像素行` 上下调整。预览裁后标题与五官，必要时改用同一母版扩边。派生图放在 API 输出目录之外。提供商调用细节见[参数参考](references/provider-capability-matrix.md)。
+- **单立绘 / 多图参考封面与周表**（默认固定 `gpt-image-2.6-sunburst` + `quality=max`）：
+  `python -X utf8 scripts/render_cover.py --input 立绘.png --style-ref 参考图.jpg --prompt-file prompt.txt --output-dir $out`
+  （双立绘同框可重复 `--input`，并搭配 `--image-role` 区分角色特征。）
+- **局部二改与用户明确要求后的无人物底图**：
+  - 局部二改传 `--edit-base 原成品.png`（只改用户点名的局部，锁死其余构图与人物特征）。
+  - 用户明确要求无人物纯底图时加 `--no-character`（无参考图走 `generate`，有底图/风格参考走 `edit`）。
+- **透明 Logo 与用户明确要求后的透明文字层**（`media.a6api.net` 实测原生支持无图 `generations` 与带参考图 `edits` 两种透明 PNG 通道，默认 `1536×1024`）：
+  `python -X utf8 scripts/render_cover.py --transparent --prompt-file prompt.txt --output-dir $out`
+  （如需从立绘提取配色与元素但绝不画出人物，附带 `--input 立绘.png`。）
+- **多图并发请求**：多方向或批量出图（如同时出 2–3 个方向或 10 张系列图）可直接同时向 API 并行发起请求，每个并发请求使用独立的空输出目录。
+- **文件校验与按需派生**（默认仅做基础出图校验以最快直出；`qa_preview.py` 与 `crop_cover.py` 仅在用户明确要求时按需调用）：
+  - 封面母版校验（`render_cover.py` 已内置此校验；直接调 `image_api.py` 时执行）：`python -X utf8 scripts/inspect_output.py $out --cover-master 交付母版.png`（纯文生无人物底图加 `--allow-generation`）
+  - 16:9 无损裁切（用户需要 16:9 时执行）：`python -X utf8 scripts/crop_cover.py 母版.png 交付目录/横版.png`（可用 `--top` 调整纵裁位置）
+  - 可选质检拼图（仅用户需要查看安全框/四底色透明对比/多图联系表时按需生成）：
+    - `python -X utf8 scripts/qa_preview.py cover 交付母版.png qa_cover.png`
+    - `python -X utf8 scripts/qa_preview.py transparent 交付标.png qa_logo.png`（拆层文字可加 `--recomposite 纯背景.png`）
+    - `python -X utf8 scripts/qa_preview.py sheet qa_sheet.png 图1.png 图2.png --labels 方向1 方向2`
 
-历史 T1/T2/T3 成品在 `examples/`，可用于比较同题设计。设计卡中的证据来自既有样本精读。成品是否合格以本次文件逐项实检为准。
+历史 T1/T2/T3 成品在 `examples/`；模型参数兼容性见[参数参考](references/provider-capability-matrix.md)，提示词写法见[提示词路由](references/prompt-router.md)。
