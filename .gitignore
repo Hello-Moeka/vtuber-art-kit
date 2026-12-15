@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.log
+*.before_*
+samples_discard_20261124/
+skill_vtuber_art.7z
+samples/foriio_komacham.html
+samples/foriio_komacham_meta.json
+samples/筛选页.html
+.DS_Store
+Thumbs.db

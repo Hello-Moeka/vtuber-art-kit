@@ -1,0 +1,31 @@
+{
+  "model": "gpt-image-2.6-sunburst",
+  "operation": "generations",
+  "provider": "api-top.com",
+  "created_at": "2026-11-26T08:12:22.706484+00:00",
+  "request_parameters": {
+    "model": "gpt-image-2.6-sunburst",
+    "n": 1,
+    "quality": "max",
+    "background": "transparent",
+    "output_format": "png"
+  },
+  "extra_parameter_names": [],
+  "model_selection": {
+    "mode": "explicit",
+    "priority": "auto",
+    "reason": "model was supplied by the caller configuration"
+  },
+  "input_files": [],
+  "mask_file": null,
+  "outputs": [
+    {
+      "path": "E:\\OpenCode\\B站相关AI素材制作\\T1T3实测\\T3LOGO\\image-1.png",
+      "bytes": 991693,
+      "mime_type": "image/png",
+      "width": 1774,
+      "height": 887,
+      "response_type": "b64_json"
+    }
+  ]
+}

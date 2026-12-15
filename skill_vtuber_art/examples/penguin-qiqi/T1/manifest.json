@@ -1,0 +1,32 @@
+{
+  "model": "gpt-image-2.6-sunburst",
+  "operation": "edits",
+  "provider": "api-top.com",
+  "created_at": "2026-11-26T08:10:49.297745+00:00",
+  "request_parameters": {
+    "model": "gpt-image-2.6-sunburst",
+    "n": 1,
+    "size": "1440x1080",
+    "quality": "max"
+  },
+  "extra_parameter_names": [],
+  "model_selection": {
+    "mode": "explicit",
+    "priority": "auto",
+    "reason": "model was supplied by the caller configuration"
+  },
+  "input_files": [
+    "立绘参考.png"
+  ],
+  "mask_file": null,
+  "outputs": [
+    {
+      "path": "E:\\OpenCode\\B站相关AI素材制作\\T1T3实测\\T1直播封面\\image-1.webp",
+      "bytes": 1287914,
+      "mime_type": "image/webp",
+      "width": 1448,
+      "height": 1086,
+      "response_type": "b64_json"
+    }
+  ]
+}
