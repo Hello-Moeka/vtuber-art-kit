@@ -1,0 +1,73 @@
+<svg viewBox="0 0 768 238" width="768" xmlns="http://www.w3.org/2000/svg">
+  <style>
+    text { font-family: 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', system-ui, sans-serif; }
+  </style>
+  <defs>
+    <marker id="arrow-blue" markerWidth="8" markerHeight="8" refX="2" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L8,4 L0,8 L2,4 z" fill="#3b82f6"/>
+    </marker>
+    <marker id="arrow-purple" markerWidth="8" markerHeight="8" refX="2" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L8,4 L0,8 L2,4 z" fill="#a855f7"/>
+    </marker>
+    <marker id="arrow-orange" markerWidth="8" markerHeight="8" refX="2" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L8,4 L0,8 L2,4 z" fill="#f59e0b"/>
+    </marker>
+    <marker id="arrow-green" markerWidth="8" markerHeight="8" refX="2" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0,0 L8,4 L0,8 L2,4 z" fill="#22c55e"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="768" height="238" fill="#ffffff"/>
+
+  <!-- title: content center x = (22 + 746) / 2 = 384, y = 22 + 16*0.75 = 34 -->
+  <text x="384" y="34" font-size="16" fill="#1e293b" text-anchor="middle">vtuber-art 从需求到成图工作流</text>
+
+  <!-- connectors (painted below boxes) -->
+  <!-- Row 1 horizontal flow (y=85) -->
+  <path d="M187,85 L 199,85" fill="none" stroke="#3b82f6" stroke-width="1.5" marker-end="url(#arrow-blue)"/>
+  <path d="M375,85 L 387,85" fill="none" stroke="#a855f7" stroke-width="1.5" marker-end="url(#arrow-purple)"/>
+  <path d="M563,85 L 575,85" fill="none" stroke="#f59e0b" stroke-width="1.5" marker-end="url(#arrow-orange)"/>
+
+  <!-- Vertical connections between Row 1 (bottom=112) and Row 2 (top=140) -->
+  <path d="M102,135 L 102,123" fill="none" stroke="#3b82f6" stroke-width="1.5" marker-end="url(#arrow-blue)"/>
+  <path d="M290,135 L 290,123" fill="none" stroke="#a855f7" stroke-width="1.5" marker-end="url(#arrow-purple)"/>
+  <path d="M453,117 L 453,129" fill="none" stroke="#f59e0b" stroke-width="1.5" marker-end="url(#arrow-orange)"/>
+  <path d="M503,135 L 503,123" fill="none" stroke="#f59e0b" stroke-width="1.5" marker-end="url(#arrow-orange)"/>
+  <path d="M666,117 L 666,129" fill="none" stroke="#22c55e" stroke-width="1.5" marker-end="url(#arrow-green)"/>
+
+  <!-- Row 1: Main workflow boxes (y=58, h=54, right edges=182,370,558,746) -->
+  <rect x="22" y="58" width="160" height="54" rx="6" fill="#dbeafe" stroke="#3b82f6"/>
+  <text x="102" y="80" font-size="12" fill="#1e40af" text-anchor="middle">立绘与文案输入</text>
+  <text x="102" y="98" font-size="12" fill="#1e40af" text-anchor="middle">5 模式 + 尺寸锁定</text>
+
+  <rect x="210" y="58" width="160" height="54" rx="6" fill="#f3e8ff" stroke="#a855f7"/>
+  <text x="290" y="80" font-size="12" fill="#6b21a8" text-anchor="middle">3 方向提案与选定</text>
+  <text x="290" y="98" font-size="12" fill="#6b21a8" text-anchor="middle">去 AI 味 + 检查表</text>
+
+  <rect x="398" y="58" width="160" height="54" rx="6" fill="#fef3c7" stroke="#f59e0b"/>
+  <text x="478" y="80" font-size="12" fill="#b45309" text-anchor="middle">统一渲染入口</text>
+  <text x="478" y="98" font-size="12" fill="#b45309" text-anchor="middle">render_cover.py</text>
+
+  <rect x="586" y="58" width="160" height="54" rx="6" fill="#d1fae5" stroke="#22c55e"/>
+  <text x="666" y="80" font-size="12" fill="#166534" text-anchor="middle">完整母版直出交付</text>
+  <text x="666" y="98" font-size="12" fill="#166534" text-anchor="middle">人工验收 + 反馈收集</text>
+
+  <!-- Row 2: Supporting capabilities & optional post-steps (y=140, h=54, bottom=194) -->
+  <rect x="22" y="140" width="160" height="54" rx="6" fill="#dbeafe" stroke="#3b82f6"/>
+  <text x="102" y="162" font-size="12" fill="#1e40af" text-anchor="middle">多图参考角色隔离</text>
+  <text x="102" y="180" font-size="12" fill="#1e40af" text-anchor="middle">style / scene 参考</text>
+
+  <rect x="210" y="140" width="160" height="54" rx="6" fill="#f3e8ff" stroke="#a855f7"/>
+  <text x="290" y="162" font-size="12" fill="#6b21a8" text-anchor="middle">设计卡检索与避重</text>
+  <text x="290" y="180" font-size="12" fill="#6b21a8" text-anchor="middle">503 样本 + 历史记录</text>
+
+  <rect x="398" y="140" width="160" height="54" rx="6" fill="#fef3c7" stroke="#f59e0b"/>
+  <text x="478" y="162" font-size="12" fill="#b45309" text-anchor="middle">524 重试与清单校验</text>
+  <text x="478" y="180" font-size="12" fill="#b45309" text-anchor="middle">默认重试 2 次不换模</text>
+
+  <rect x="586" y="140" width="160" height="54" rx="6" fill="#d1fae5" stroke="#22c55e"/>
+  <text x="666" y="162" font-size="12" fill="#166534" text-anchor="middle">按需分层与 16:9</text>
+  <text x="666" y="180" font-size="12" fill="#166534" text-anchor="middle">透明通道 + 无损裁切</text>
+
+  <!-- caption: baseline = 194 + 20 = 214 -->
+  <text x="384" y="214" font-size="10" fill="#64748b" text-anchor="middle">主流程自左向右一次成图；底层按需提供多图隔离、避重检索、HTTP 524 重试校验及透明分层 / 16:9 派生</text>
+</svg>
