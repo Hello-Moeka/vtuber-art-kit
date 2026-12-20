@@ -32,9 +32,23 @@ DEFAULT_COVER_SUFFIX = (
 def resolve_image_api_script() -> Path | None:
     local = Path(__file__).with_name("image_api.py")
     sibling = Path(__file__).resolve().parents[2] / "openai-compatible-imagegen" / "scripts" / "image_api.py"
-    skills = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "skills"
-    shared = skills / "openai-compatible-imagegen" / "scripts" / "image_api.py"
-    for script in (local, sibling, shared):
+    home = Path.home()
+    candidates: list[Path] = [local, sibling]
+    if os.environ.get("CODEX_HOME"):
+        candidates.append(Path(os.environ["CODEX_HOME"]).expanduser() / "skills" / "openai-compatible-imagegen" / "scripts" / "image_api.py")
+    candidates.extend([
+        home / ".agents" / "skills" / "openai-compatible-imagegen" / "scripts" / "image_api.py",
+        home / ".codex" / "skills" / "openai-compatible-imagegen" / "scripts" / "image_api.py",
+        home / ".claude" / "skills" / "openai-compatible-imagegen" / "scripts" / "image_api.py",
+        home / ".gemini" / "antigravity" / "skills" / "openai-compatible-imagegen" / "scripts" / "image_api.py",
+        home / ".gemini" / "config" / "plugins" / "migrated-settings" / "skills" / "openai-compatible-imagegen" / "scripts" / "image_api.py",
+    ])
+    seen: set[Path] = set()
+    for script in candidates:
+        resolved = script.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
         if script.is_file() and subprocess.run(
             [sys.executable, "-B", str(script), "--check-config"], capture_output=True
         ).returncode == 0:
@@ -67,10 +81,11 @@ def main():
     parser.add_argument("--prompt-file", type=Path)
     parser.add_argument("--raw-prompt", action="store_true", help="Do not append the default single-cover suffix.")
     parser.add_argument("--no-character", action="store_true", help="Allow text-only / background-only output without identity preservation.")
+    parser.add_argument("--from-description", "--allow-generation", action="store_true", dest="from_description", help="Allow text-to-image generation from reverse-prompted character description without passing a noisy reference image.")
     parser.add_argument("--transparent", action="store_true", help="Request transparent RGBA PNG output via edits endpoint.")
     parser.add_argument("--model", default="gpt-image-2.6-sunburst")
     parser.add_argument("--quality", default="max")
-    parser.add_argument("--timeout", type=int, default=180)
+    parser.add_argument("--timeout", type=int, default=240)
     parser.add_argument("--retry-524", type=int, default=2)
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--size", help="Master size WIDTHxHEIGHT (default 1440x1080, or 1536x1024 with --transparent).")
@@ -127,8 +142,8 @@ def main():
         all_roles.append(ROLE_EDIT_BASE)
 
     user_has_inputs = bool(all_inputs)
-    if not user_has_inputs and not args.no_character and not args.transparent:
-        parser.error("Provide at least one --input/--edit-base/--style-ref/--scene-ref, or pass --no-character / --transparent.")
+    if not user_has_inputs and not args.no_character and not args.transparent and not args.from_description:
+        parser.error("Provide at least one --input/--edit-base/--style-ref/--scene-ref, or pass --no-character / --transparent / --from-description.")
 
     script = resolve_image_api_script()
     if script is None:
@@ -140,6 +155,7 @@ def main():
         and not args.no_character
         and not args.transparent
         and not args.edit_bases
+        and not args.from_description
     )
     final_prompt = base_prompt + (DEFAULT_COVER_SUFFIX if should_append_suffix else "")
 
@@ -209,7 +225,7 @@ def main():
             args.output_dir,
             master,
             size,
-            allow_generation=(args.no_character and not user_has_inputs),
+            allow_generation=((args.no_character or args.from_description) and not user_has_inputs),
         )
     except (ValueError, OSError) as exc:
         parser.exit(1, f"{exc}\n")

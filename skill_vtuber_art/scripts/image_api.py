@@ -11,6 +11,7 @@ import mimetypes
 import os
 import re
 import secrets
+import socket
 import sys
 import time
 import urllib.error
@@ -114,15 +115,26 @@ def load_local_env() -> None:
         candidates.append(Path(explicit_env).expanduser())
     skill_root = Path(__file__).resolve().parents[1]
     skills_root = Path(__file__).resolve().parents[2]
-    codex_skills = (
-        Path(os.environ["CODEX_HOME"]).expanduser() if os.environ.get("CODEX_HOME") else Path.home() / ".codex"
-    ) / "skills"
+    home = Path.home()
     candidates.extend([
         skill_root / ".env.local",
         skills_root / "openai-compatible-imagegen" / ".env.local",
-        codex_skills / "openai-compatible-imagegen" / ".env.local",
     ])
+    if os.environ.get("CODEX_HOME"):
+        candidates.append(Path(os.environ["CODEX_HOME"]).expanduser() / "skills" / "openai-compatible-imagegen" / ".env.local")
+    candidates.extend([
+        home / ".agents" / "skills" / "openai-compatible-imagegen" / ".env.local",
+        home / ".codex" / "skills" / "openai-compatible-imagegen" / ".env.local",
+        home / ".claude" / "skills" / "openai-compatible-imagegen" / ".env.local",
+        home / ".gemini" / "antigravity" / "skills" / "openai-compatible-imagegen" / ".env.local",
+        home / ".gemini" / "config" / "plugins" / "migrated-settings" / "skills" / "openai-compatible-imagegen" / ".env.local",
+    ])
+    seen: set[Path] = set()
     for path in candidates:
+        resolved = path.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
         if not path.is_file():
             continue
         for raw_line in path.read_text(encoding="utf-8-sig").splitlines():
@@ -835,12 +847,20 @@ def request_image(
                     time.sleep(retry_524_delay)
                 continue
             raise ValueError(f"HTTP {exc.code}: {detail}") from None
+        except (TimeoutError, socket.timeout):
+            raise ValueError(
+                "Request timed out. If running multiple quality=max requests concurrently, "
+                "reduce concurrency (<=2 or sequential) or increase --timeout."
+            ) from None
         except urllib.error.URLError as exc:
             reason = exc.reason
             if isinstance(reason, OSError) and getattr(reason, "errno", None) in {11001, 11002, -2, -3}:
                 raise ValueError("DNS lookup failed. The current execution sandbox may block external network access.") from None
-            if isinstance(reason, TimeoutError):
-                raise ValueError("Request timed out. Check provider availability and this execution environment's network access.") from None
+            if isinstance(reason, (TimeoutError, socket.timeout)):
+                raise ValueError(
+                    "Request timed out. If running multiple quality=max requests concurrently, "
+                    "reduce concurrency (<=2 or sequential) or increase --timeout."
+                ) from None
             raise ValueError(f"Network request failed: {reason}") from None
         except (json.JSONDecodeError, UnicodeDecodeError):
             raise ValueError("Provider returned an invalid JSON response.") from None
@@ -849,8 +869,19 @@ def request_image(
     if not isinstance(items, list) or not items:
         raise ValueError("Provider response did not contain any image data in data[].")
     requested_count = payload.get("n")
-    if isinstance(requested_count, int) and len(items) != requested_count:
-        raise ValueError(f"Provider returned {len(items)} image(s), but the request asked for {requested_count}.")
+    provider_returned_count: int | None = None
+    if isinstance(requested_count, int):
+        if len(items) < requested_count:
+            raise ValueError(f"Provider returned {len(items)} image(s), but the request asked for {requested_count}.")
+        if len(items) > requested_count:
+            provider_returned_count = len(items)
+            print(
+                f"Warning: provider returned {provider_returned_count} image(s) for n={requested_count}; "
+                f"keeping the first {requested_count} image(s).",
+                file=sys.stderr,
+                flush=True,
+            )
+            items = items[:requested_count]
 
     outputs: list[dict[str, Any]] = []
     try:
@@ -891,6 +922,8 @@ def request_image(
         "mask_file": Path(mask).name if mask else None,
         "outputs": outputs,
     }
+    if provider_returned_count is not None:
+        manifest["provider_returned_count"] = provider_returned_count
     manifest_path = output_dir / "image-manifest.json"
     temporary_manifest = output_dir / f".image-manifest.{secrets.token_hex(4)}.tmp"
     try:

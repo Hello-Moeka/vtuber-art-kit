@@ -263,7 +263,7 @@ def verify_cover_master(
         raise ValueError("Expected a positive WIDTHxHEIGHT")
     image = result["images"][0]
     req_w, req_h = int(requested[0]), int(requested[1])
-    if abs(image["width"] * req_h - image["height"] * req_w) > max(req_w, req_h) * 2:
+    if abs(image["width"] * req_h - image["height"] * req_w) > image["height"] * req_w * 0.015:
         raise ValueError(f"API output does not have the aspect ratio of {size}")
     if not master.is_file() or not filecmp.cmp(image["path"], master, shallow=False):
         raise ValueError("Delivered master differs from the image returned by the API")

@@ -75,7 +75,7 @@ def select(rows, args, history):
 def record(args, rows):
     if args.mode in ("clip-cover", "song-cover"):
         from inspect_output import verify_cover_master
-        verify_cover_master(args.api_dir or args.delivery.parent, args.delivery, args.request_size)
+        verify_cover_master(args.api_dir or args.delivery.parent, args.delivery, args.request_size, allow_generation=args.allow_generation)
     chosen = {r["id"]: r for r in rows if r["mode"] == args.mode and r["usage"] == "design"}
     if any(i not in chosen for i in args.ids):
         raise ValueError("Sample ID does not belong to this mode's usable cards")
@@ -115,12 +115,13 @@ def main():
         sub.add_argument("--mode", choices=MODES, required=True)
     pick.add_argument("--pool")
     pick.add_argument("--subclass")
-    pick.add_argument("--terms", nargs="*", default=[])
+    pick.add_argument("--terms", "--query", nargs="*", default=[], dest="terms")
     pick.add_argument("--limit", type=int, choices=range(1, 21), default=6)
     pick.add_argument("--legacy-history", type=Path)
     saved.add_argument("--delivery", type=Path, required=True)
     saved.add_argument("--api-dir", type=Path, help="Original API directory when the master was copied for delivery")
     saved.add_argument("--request-size", default="1440x1080", help="Explicitly requested master size")
+    saved.add_argument("--allow-generation", action="store_true", help="Allow text-to-image masters generated without an input reference")
     saved.add_argument("--layout", required=True)
     saved.add_argument("--title-position", required=True)
     saved.add_argument("--palette", required=True)

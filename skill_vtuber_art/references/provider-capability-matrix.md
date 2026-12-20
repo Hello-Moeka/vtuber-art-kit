@@ -16,8 +16,9 @@
 
 ### 关键实测发现
 1. **透明背景生成已原生可用**：与旧平台不同，`media.a6api.net` 上上述 5 个模型无论 `generations` 还是 `edits`，请求 `background=transparent` + `output_format=png` 均稳定返回带 `alpha` 通道的真 RGBA PNG（`alpha_min=0`）。
-2. **`n=1` 更稳定**：高并发测试期间部分型号请求 `n=2` 偶发只返 1 张，或 `n=1` 偶发返 2 张（单测复核恢复正常），因此脚本固定按 `n=1` 独立空目录出图；**多图/多方向需求允许直接同时并发多条 `n=1` 请求**。
-3. **4:3 分辨率对齐（正常）**：请求 `1440×1080` + `quality=max` 时，`gpt-image-2.6-sunburst` 实测返回 `1445×1088`（或 `1448×1086`），`inspect_output.py` 与 `crop_cover.py` 已兼容此类微幅对齐。
+2. **`n=1` 与多返图容错**：高并发测试期间部分型号请求 `n=2` 偶发只返 1 张，或 `n=1` 偶发返 2 张（单测复核恢复正常），因此脚本固定按 `n=1` 独立空目录出图；`image_api.py` 已兼容 `n=1` 偶发多返图（自动保留首张并打印 warning，且在 manifest 记录 `provider_returned_count`）。
+3. **4:3 分辨率对齐（正常）**：请求 `1440×1080` + `quality=max` 时，`gpt-image-2.6-sunburst` 实测返回 `1445×1088`（或 `1448×1086`），`inspect_output.py` 已采用相对容差 `1.5%` 兼容此类微幅对齐，`crop_cover.py` 同样兼容。
+4. **2026-12-21 并发超时实测与跨目录配置探测**：`media.a6api.net` 上 `quality=max` 3 张及以上同时并发易挤占网关导致集体 `180s` 读超时，而单发仅约 `25s`；此外 `image_api.py` / `render_cover.py` 已支持自动探测 `~/.agents`、`~/.codex`、`~/.claude`、`~/.gemini` 下的 `openai-compatible-imagegen/.env.local`。
 
 ### 其余 `/models` 中标注 `image-generation` 的模型探测（2026-12-16）
 - `gpt-image-2.5`、`gpt-image-1.5`、`gpt-image-1`、`grok-imagine-image-2.0`、`grok-imagine-image-pro`：`generation (n=1)` 与 `edit (n=1)` 均返回 `200`（Grok 系列返回 `1024×1024` URL）。
@@ -30,7 +31,7 @@
 ## 运行容错与并发规则
 - **`HTTP 524` 网关超时自动重试**：`image_api.py` 与 `render_cover.py` 默认开启 `--retry-524 2`（仅对 `HTTP 524` 超时自动重试，最多额外重试 2 次）。
 - **其他错误不静默换模型**：遇 `400`/`401`/`403`/`404`/`415`/`500`/`503` 或耗尽 `524` 重试后直接报错退出，由用户决定下一步。
-- **并发策略**：多图/多方向生成可直接同时向 API 并行发起请求（每个任务独立空输出目录）。
+- **并发与超时策略**：推荐并发度 **≤ 2**（3 张及以上 `quality=max` 优先 2 路分批或串行队列），`render_cover.py` 默认 `--timeout 240`；每个任务使用独立空输出目录。
 
 ## 模型自动选择优先级
 - **质量优先（默认 / `vtuber-art` 固定基准）**：`gpt-image-2.6-sunburst` → `gpt-image-2.6-flare` → `gpt-image-2.5-sunburst` → `gpt-image-2.5-flare` → `gpt-image-2`

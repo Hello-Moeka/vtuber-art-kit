@@ -350,6 +350,230 @@ class DesignCardsTest(unittest.TestCase):
             )
             self.assertEqual(ok_gen.returncode, 0)
 
+            # Verify 1445x1088 matches 1440x1080 under 1.5% relative tolerance, while 16:9 fails.
+            aligned = Image.new("RGB", (1445, 1088), (10, 20, 30))
+            aligned.save(output)
+            delivery.write_bytes(output.read_bytes())
+            ok_aligned = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS / "inspect_output.py"), str(api), "--cover-master", str(delivery), "--allow-generation"],
+                capture_output=True,
+            )
+            self.assertEqual(ok_aligned.returncode, 0, ok_aligned.stdout)
+
+            wide = Image.new("RGB", (400, 225), (10, 20, 30))
+            wide.save(output)
+            delivery.write_bytes(output.read_bytes())
+            bad_ratio = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS / "inspect_output.py"), str(api), "--cover-master", str(delivery), "--allow-generation"],
+                capture_output=True,
+            )
+            self.assertNotEqual(bad_ratio.returncode, 0)
+
+    def test_image_api_agents_home_env_fallback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            fake_home = root / "home"
+            vt_scripts = root / "vtuber-art" / "scripts"
+            vt_scripts.mkdir(parents=True)
+            for name in ("image_api.py", "inspect_output.py", "render_cover.py"):
+                shutil.copy2(SCRIPTS / name, vt_scripts / name)
+            agents_skill = fake_home / ".agents" / "skills" / "openai-compatible-imagegen"
+            (agents_skill / "scripts").mkdir(parents=True)
+            shutil.copy2(SCRIPTS / "image_api.py", agents_skill / "scripts" / "image_api.py")
+            (agents_skill / ".env.local").write_text(
+                "IMAGE_API_BASE_URL=https://example.invalid/v1\n"
+                "IMAGE_API_KEY=sk-test-placeholder-0000\n",
+                encoding="utf-8",
+            )
+            env = {
+                k: v for k, v in os.environ.items()
+                if not k.startswith("IMAGE_API_") and k not in {"CODEX_HOME", "HOME", "USERPROFILE"}
+            }
+            env["HOME"] = str(fake_home)
+            env["USERPROFILE"] = str(fake_home)
+            check = subprocess.run(
+                [sys.executable, "-B", str(vt_scripts / "image_api.py"), "--check-config"],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            self.assertTrue(json.loads(check.stdout)["ok"])
+            resolved = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    f"import sys; sys.path.insert(0, r'{vt_scripts}'); import render_cover; print(render_cover.resolve_image_api_script())",
+                ],
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                check=True,
+            )
+            self.assertTrue(resolved.stdout.strip().endswith("image_api.py"))
+
+    def test_image_api_keeps_first_on_extra_n1_output(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (4, 3), (80, 120, 200)).save(buf, format="PNG")
+        png_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        state = {"count": 2}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length)
+                data = [{"b64_json": png_b64} for _ in range(state["count"])]
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"data": data}).encode("utf-8"))
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                env = {k: v for k, v in os.environ.items() if not k.startswith("IMAGE_API_")}
+                env["IMAGE_API_BASE_URL"] = f"http://127.0.0.1:{port}/v1"
+                env["IMAGE_API_KEY"] = "sk-test-placeholder-0000"
+
+                out_extra = root / "out_extra"
+                res_extra = subprocess.run(
+                    [
+                        sys.executable, "-B", str(SCRIPTS / "image_api.py"),
+                        "--model", "gpt-image-2.6-sunburst",
+                        "--prompt", "test extra output",
+                        "--n", "1",
+                        "--output-dir", str(out_extra),
+                    ],
+                    env=env, capture_output=True, text=True, encoding="utf-8", check=True,
+                )
+                manifest = json.loads(res_extra.stdout)
+                self.assertEqual(manifest["provider_returned_count"], 2)
+                self.assertEqual(len(manifest["outputs"]), 1)
+                self.assertTrue((out_extra / "image-1.png").is_file())
+                self.assertFalse((out_extra / "image-2.png").exists())
+                self.assertIn("Warning: provider returned 2 image(s)", res_extra.stderr)
+
+                state["count"] = 1
+                out_short = root / "out_short"
+                res_short = subprocess.run(
+                    [
+                        sys.executable, "-B", str(SCRIPTS / "image_api.py"),
+                        "--model", "gpt-image-2.6-sunburst",
+                        "--prompt", "test short output",
+                        "--n", "2",
+                        "--output-dir", str(out_short),
+                    ],
+                    env=env, capture_output=True, text=True, encoding="utf-8",
+                )
+                self.assertNotEqual(res_short.returncode, 0)
+                self.assertIn("returned 1 image(s)", res_short.stderr)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_render_cover_from_description_and_design_cards_query_alias(self):
+        buf = io.BytesIO()
+        Image.new("RGB", (1448, 1086), (120, 180, 220)).save(buf, format="PNG")
+        png_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"data": [{"b64_json": png_b64}]}).encode("utf-8"))
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                prompt_file = root / "p.txt"
+                prompt_file.write_text("干净人设纯文生图歌切封面", encoding="utf-8")
+                env = {
+                    k: v for k, v in os.environ.items()
+                    if not k.startswith("IMAGE_API_") and k != "VTUBER_ART_HISTORY_DIR"
+                }
+                env["IMAGE_API_BASE_URL"] = f"http://127.0.0.1:{port}/v1"
+                env["IMAGE_API_KEY"] = "sk-test-placeholder-0000"
+                env["VTUBER_ART_HISTORY_DIR"] = str(root / "history")
+
+                dry = subprocess.run(
+                    [
+                        sys.executable, "-B", str(SCRIPTS / "render_cover.py"),
+                        "--from-description", "--prompt-file", str(prompt_file),
+                        "--output-dir", str(root / "dry"), "--dry-run",
+                    ],
+                    env=env, capture_output=True, text=True, encoding="utf-8", check=True,
+                )
+                preview = json.loads(dry.stdout)
+                self.assertEqual(preview["operation"], "generations")
+                self.assertEqual(preview["input_files"], [])
+                self.assertEqual(preview["timeout_seconds"], 240)
+
+                out_gen = root / "out_gen"
+                subprocess.run(
+                    [
+                        sys.executable, "-B", str(SCRIPTS / "render_cover.py"),
+                        "--from-description", "--prompt-file", str(prompt_file),
+                        "--output-dir", str(out_gen),
+                    ],
+                    env=env, capture_output=True, text=True, encoding="utf-8", check=True,
+                )
+                self.assertTrue((out_gen / "image-1.png").is_file())
+
+                pick_res = subprocess.run(
+                    [
+                        sys.executable, "-B", str(SCRIPTS / "design_cards.py"),
+                        "pick", "--character", "test-char", "--mode", "song-cover",
+                        "--query", "甜美", "--limit", "2",
+                    ],
+                    env=env, capture_output=True, text=True, encoding="utf-8", check=True,
+                )
+                self.assertIn("candidates", json.loads(pick_res.stdout))
+
+                rec_fail = subprocess.run(
+                    [
+                        sys.executable, "-B", str(SCRIPTS / "design_cards.py"),
+                        "record", "--character", "test-char", "--mode", "song-cover",
+                        "--delivery", str(out_gen / "image-1.png"),
+                        "--layout", "居中近景", "--title-position", "左侧", "--palette", "晴空蓝白",
+                    ],
+                    env=env, capture_output=True, text=True, encoding="utf-8",
+                )
+                self.assertNotEqual(rec_fail.returncode, 0)
+
+                rec_ok = subprocess.run(
+                    [
+                        sys.executable, "-B", str(SCRIPTS / "design_cards.py"),
+                        "record", "--character", "test-char", "--mode", "song-cover",
+                        "--delivery", str(out_gen / "image-1.png"), "--allow-generation",
+                        "--layout", "居中近景", "--title-position", "左侧", "--palette", "晴空蓝白",
+                    ],
+                    env=env, capture_output=True, text=True, encoding="utf-8", check=True,
+                )
+                self.assertEqual(json.loads(rec_ok.stdout)["mode"], "song-cover")
+        finally:
+            server.shutdown()
+            server.server_close()
+
     def test_qa_preview_modes(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

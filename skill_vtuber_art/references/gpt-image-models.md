@@ -22,8 +22,8 @@
 | `--quality` | `2.5`/`2.6` 支持 `low`/`medium`/`high`/`xhigh`/`max`/`auto`；`render_cover.py` 默认固定 `max` |
 | `--size` | 4:3 封面与周表默认 `1440x1080`（实测常对齐返回 `1445x1088` 或 `1448x1086`）；透明 Logo 默认 `1536x1024`（竖排可 `1024x1536`）；竖版海报可 `1080x1440` 或 `1024x1536` |
 | `--background` | `transparent` 必须搭配 `--format png`（或 `webp`）；`media.a6api.net` 对 `generations` 与 `edits` 均实测返回真 RGBA PNG |
-| `--n` | 建议固定为 `1`（每次独立空目录；多图需求通过并行多条 `n=1` 请求实现） |
-| `--timeout` | `render_cover.py` 默认 `180` 秒 |
+| `--n` | 固定为 `1`（每次独立空目录；并发度建议 ≤ 2，3 张及以上分批或串行） |
+| `--timeout` | `render_cover.py` 默认 `240` 秒 |
 | `--retry-524` | 默认 `2`（仅对 `HTTP 524` 网关超时自动重试，0 为关闭） |
 
 ## 实操注意事项
